@@ -19,7 +19,7 @@ function showModule(module){
  $("#inventoryModule").className=module==="inventory"?"primary":"ghost";
  if(module==="inventory"&&window.loadInventory)window.loadInventory().catch(e=>toast(e.message));
  $("#financeModule").hidden=!currentUser.financeAccess;
- $("#financeModule").textContent=currentUser.financeEntryOnly?"ثبت تراکنش":"مالی شین";
+ $("#financeModule").textContent=currentUser.financeEntryOnly?"ثبت تراکنش":"مالی امضا";
  $("#showroomModule").hidden=!currentUser.showroomAccess;
  $("#scoutModule").hidden=!currentUser.scoutAccess;
  $("#financeArea").hidden=module!=="finance";
@@ -29,7 +29,7 @@ function showModule(module){
  $("#financeNav").hidden=module!=="finance";
  $("#add").hidden=module!=="finance";
  $(".header .brand span").textContent=module==="finance"||module==="entry"?"FINANCE":module==="scout"?"SCOUT":module==="inventory"?"INVENTORY":module==="reception"?"RECEPTION":module==="invoices"?"INVOICES":"GALLERY";
- document.title=module==="entry"?"ثبت تراکنش شین":module==="finance"?"Sheen Finance":module==="scout"?"SHEEN SCOUT":module==="inventory"?"انبار شین":module==="reception"?"پذیرش خودرو شین":module==="invoices"?"فاکتورهای شین":"Sheen Gallery";
+ document.title=module==="entry"?"ثبت تراکنش امضا":module==="finance"?"امضا":module==="scout"?"EMZA SCOUT":module==="inventory"?"انبار امضا":module==="reception"?"پذیرش خودرو امضا":module==="invoices"?"فاکتورهای امضا":"نمایشگاه امضا";
  if(module==="scout"&&window.loadScout)window.loadScout().catch(e=>toast(e.message));
  $("#financeModule").className=module==="finance"||module==="entry"?"primary":"ghost";
  $("#showroomModule").className=module==="showroom"?"primary":"ghost";
@@ -54,7 +54,7 @@ function renderShowroom(){
  if(showroomTab==="leads")html=showroomLeads.map(l=>`<div class="showroom-row"><div><strong>${esc(l.customerName)}</strong><small>${esc(l.carTitle||"بدون خودرو")} · ${esc(leadStatus[l.status])}<br>${l.nextFollowup?"پیگیری: "+fmtDate(l.nextFollowup):"زمان پیگیری تعیین نشده"} ${l.phone?" · "+esc(l.phone):""}</small></div>${currentUser.showroomEdit?`<button class="edit" data-lead="${l.id}">ویرایش</button>`:""}</div>`).join("");
  if(showroomTab==="deals")html=showroomDeals.map(d=>`<div class="showroom-row"><div><strong>${esc(d.carTitle)}</strong><small>فروش ${toman(d.saleAmount)} · خرید/تسویه ${toman(d.acquisitionAmount)}<br>هزینه ${toman(d.expenseAmount)} · کمیسیون جداگانه ${toman(d.commissionAmount)}<br>سود نمایشگاه: ${toman(d.saleAmount-d.acquisitionAmount-d.expenseAmount+d.commissionAmount)}</small></div>${currentUser.showroomEdit?`<button class="edit" data-deal="${d.id}">ویرایش</button>`:""}</div>`).join("");
  if(showroomTab==="withdrawals")html=showroomWithdrawals.map(w=>`<div class="showroom-row"><div><strong>${toman(w.amount)}</strong><small>${fmtDate(w.happenedAt)} · ${esc(w.description)}</small></div>${currentUser.showroomEdit?`<button class="edit" data-withdrawal="${w.id}">ویرایش</button>`:""}</div>`).join("");
- if(showroomTab==="agencies")html='<div class="period-note">تأیید از لینک اختصاصی بدون پیامک ثبت می‌شود. هویت مالک را هنگام بررسی مدارک کنترل کنید.</div>'+showroomAgencies.map(a=>`<div class="showroom-row"><div><strong>${esc(a.carTitle)} · نسخهٔ ${esc(a.version)}</strong><small>مالک: ${esc(a.ownerName)} · قیمت خالص: ${toman(a.netPrice)}<br>${esc(({draft:"آماده‌سازی",owner_submitted:"تأیید مالک؛ در انتظار بررسی",approved:"تأیید نهایی شین",revision_requested:"نیاز به اصلاح",superseded:"نسخهٔ جایگزین",expired:"منقضی‌شده"})[a.status]||a.status)} · اعتبار تا ${fmtDate(a.expiresAt)}${a.ownerCorrection?"<br>درخواست مالک: "+esc(a.ownerCorrection):""}</small></div><button class="edit" data-agency-docs="${a.id}">مدارک و بررسی</button></div>`).join("");
+ if(showroomTab==="agencies")html='<div class="period-note">تأیید از لینک اختصاصی بدون پیامک ثبت می‌شود. هویت مالک را هنگام بررسی مدارک کنترل کنید.</div>'+showroomAgencies.map(a=>`<div class="showroom-row"><div><strong>${esc(a.carTitle)} · نسخهٔ ${esc(a.version)}</strong><small>مالک: ${esc(a.ownerName)} · قیمت خالص: ${toman(a.netPrice)}<br>${esc(({draft:"آماده‌سازی",owner_submitted:"تأیید مالک؛ در انتظار بررسی",approved:"تأیید نهایی امضا",revision_requested:"نیاز به اصلاح",superseded:"نسخهٔ جایگزین",expired:"منقضی‌شده"})[a.status]||a.status)} · اعتبار تا ${fmtDate(a.expiresAt)}${a.ownerCorrection?"<br>درخواست مالک: "+esc(a.ownerCorrection):""}</small></div><button class="edit" data-agency-docs="${a.id}">مدارک و بررسی</button></div>`).join("");
  if(showroomTab==="report")renderShowroomReport();
  $("#showroomRows").innerHTML=html||'<div class="empty">هنوز موردی ثبت نشده است.</div>';
  $$("[data-car-inventory]").forEach(b=>b.onclick=()=>window.openInventoryForCar?.(b.dataset.carInventory));
@@ -155,7 +155,7 @@ async function openAgencyDocuments(agencyId){
   dialog.innerHTML='<div class="modal-head"><h2>مدارک و تأیید نیابت</h2><button class="x" type="button" data-close>×</button></div><p class="money-hint">پیش از ارسال لینک، هر دو صفحهٔ نیابت‌نامهٔ وکیل را بارگذاری کنید. لینک هویت رسمی مالک را اثبات نمی‌کند.</p><p>وضعیت: '+esc(agency?.status||"")+' · نام ثبت‌شده: '+esc(agency?.declaredName||"—")+' · موبایل: '+esc(agency?.declaredPhone||"—")+' · کد ملی: '+esc(agency?.declaredNationalId||"—")+'</p><p>کمیسیون: '+esc(agency?.commission||'—')+'<br>تسویه: '+esc(agency?.settlement||'—')+'<br>حدود اختیار: '+esc(agency?.authority||'—')+'<br>شرایط تکمیلی: '+esc(agency?.terms||'—')+'<br>اثر ثبت نسخه: '+esc(agency?.acceptedDigest||'ثبت نشده')+'</p>'+Object.entries(names).map(([kind,name])=>{
    const doc=docs.find(d=>d.kind===kind);
    return `<div class="panel"><b>${name}</b><p>${doc?statuses[doc.reviewStatus]:"بارگذاری نشده"}${doc?.reviewNote?" · "+esc(doc.reviewNote):""}</p>${doc?`<button class="ghost" type="button" data-download="${kind}">دریافت فایل</button>`:""}${currentUser.showroomEdit?`<label class="field">بارگذاری یا جایگزینی<input type="file" accept="image/jpeg,image/png,image/webp,application/pdf" data-upload="${kind}"></label>${doc?`<button class="ghost" type="button" data-review="${kind}" data-status="approved">تأیید</button><button class="ghost" type="button" data-review="${kind}" data-status="revision_requested">نیاز به اصلاح</button>`:""}`:""}</div>`
-  }).join("")+(currentUser.showroomEdit?`<div class="panel"><button class="ghost" data-issue-link>ساخت لینک مالک</button> <button class="ghost" data-revoke-link>لغو لینک</button>${agency?.status==="owner_submitted"?'<button class="ghost" data-final-approve>تأیید نهایی شین</button><button class="ghost" data-final-revision>برگشت برای اصلاح</button>':""}</div>`:"");
+  }).join("")+(currentUser.showroomEdit?`<div class="panel"><button class="ghost" data-issue-link>ساخت لینک مالک</button> <button class="ghost" data-revoke-link>لغو لینک</button>${agency?.status==="owner_submitted"?'<button class="ghost" data-final-approve>تأیید نهایی امضا</button><button class="ghost" data-final-revision>برگشت برای اصلاح</button>':""}</div>`:"");
   dialog.querySelector('[data-issue-link]')?.addEventListener("click",async()=>{try{const result=await api("/showroom/agencies/"+agencyId+"/owner-link",{method:"POST"});const link=location.origin+result.url;await navigator.clipboard.writeText(link).catch(()=>{});prompt("لینک اختصاصی مالک (برای ارسال کپی کنید):",link)}catch(e){toast(e.message)}});
   dialog.querySelector('[data-revoke-link]')?.addEventListener("click",async()=>{try{await api("/showroom/agencies/"+agencyId+"/revoke-link",{method:"POST"});toast("لینک لغو شد")}catch(e){toast(e.message)}});
   dialog.querySelector('[data-final-approve]')?.addEventListener("click",async()=>{try{await api("/showroom/agencies/"+agencyId+"/final-review",{method:"POST",body:JSON.stringify({approved:true})});dialog.close();await loadShowroom();toast("پرونده تأیید شد")}catch(e){toast(e.message)}});
@@ -184,3 +184,4 @@ async function openAgencyDocuments(agencyId){
 
 
 $("#inventoryModule").onclick=()=>showModule("inventory");
+

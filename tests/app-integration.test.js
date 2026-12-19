@@ -81,6 +81,7 @@ test('full app: migration, login, inventory-only member, UI forms, and linked fi
   $('logout').onclick();$('loginEmail').value=receptionist.email;$('loginPassword').value=receptionist.password;await $('loginBtn').onclick();
   assert.equal($('receptionArea').hidden,false);assert.equal($('inventoryArea').hidden,true);assert.equal($('financeArea').hidden,true);assert.equal($('modulePicker').hidden,true);
   $('rcNew').click();assert.equal($('receptionFormModal').open,true);const rf=$('rcForm');
+  rf.elements.number.value='۷۰۰';
   rf.elements.customerName.value='Test reception customer';rf.elements.phone.value='۰۹۱۲۱۲۳۴۵۶۷';rf.elements.model.value='Test vehicle';rf.elements.plate.value='۱۲ ب ۳۴۵';rf.elements.services.value='Polish body';rf.elements.condition.value='<script>damage note</script>';rf.elements.dueDate.value='۱۴۰۵/۰۸/۱۲';rf.elements.dueTime.value='۱۸:۳۰';
   await rf.onsubmit({preventDefault(){},target:rf});assert.equal($('rcFormError').textContent,'');assert.equal($('receptionDetailModal').open,true);assert.ok($('rcDetail').textContent.includes('Test reception customer'));assert.equal($('rcDetail').querySelector('script'),null);
   assert.ok($('rcDetail').textContent.includes('۱۸:۳۰'));await $('rcAdvance').onclick();assert.ok($('rcDetail').textContent.includes('در حال انجام'));
@@ -104,7 +105,7 @@ test('full app: migration, login, inventory-only member, UI forms, and linked fi
   await $('rcList').querySelector('[data-rc-detail]').onclick();assert.ok($('rcRestore'));assert.equal($('rcEdit'),null);
   await $('rcRestore').onclick();$('rcFilter').value='';await w.loadReception();
   await $('rcList').querySelector('[data-rc-detail]').onclick();
-  $('rcEdit').click();rf.elements.acceptedDate.value='۱۴۰۵/۰۸/۱۷';rf.elements.acceptedTime.value='۱۰:۳۰';
+  $('rcEdit').click();rf.elements.number.value='۷۰۱';rf.elements.acceptedDate.value='۱۴۰۵/۰۸/۱۷';rf.elements.acceptedTime.value='۱۰:۳۰';
   await rf.onsubmit({preventDefault(){},target:rf});assert.ok($('rcSign'));assert.equal($('rcDetail').querySelector('.rc-signature-image'),null);
   assert.ok($('rcDetail').textContent.includes('۱۰:۳۰'));
   const receptionistToken=receptionistLogin.data.token,record=(await call('/reception',null,receptionistToken)).data.items[0];
@@ -125,22 +126,44 @@ test('full app: migration, login, inventory-only member, UI forms, and linked fi
   await $('biEdit').onclick();bf.elements.reason.value='Correct service price';$('biLines').querySelector('[data-line="unitPrice"]').value='1200';assert.equal(bf.elements.draftPaid.readOnly,true);await bf.onsubmit({preventDefault(){},target:bf});assert.equal($('biFormError').textContent,'');assert.ok($('biDetail').textContent.includes('Correct service price'));
   // Owner: create from a reception, finalize goods/payment, amend goods, then settle the balance.
   $('logout').onclick();$('loginEmail').value='owner@example.invalid';$('loginPassword').value='Test-only-secret-123';await $('loginBtn').onclick();
+  // A non-limited member can be added even if the hidden limit field is blank.
+  w.eval('openMember()');$('memberName').value='New member via UI';$('memberEmail').value='new-ui@example.invalid';$('memberPassword').value='Test-ui-password-123';$('memberRecentLimit').value='';
+  await w.eval('saveMember()');assert.equal($('memberSaveError').textContent,'');assert.equal($('memberModal').open,false);
+  assert.ok((await call('/members',null,token)).data.some(m=>m.email==='new-ui@example.invalid'));
+  w.eval('openMember()');await w.eval('saveMember()');assert.ok($('memberSaveError').textContent.includes('نام'));assert.equal($('saveMember').disabled,false);$('memberModal').close();
+  const transactionList=(await call('/transactions',null,token)).data;
+  assert.ok(transactionList.length>0&&transactionList.every(t=>/^\d+$/.test(t.number)));
+  assert.equal(new Set(transactionList.map(t=>t.number)).size,transactionList.length);
+  $('financeModule').click();await w.eval('loadAll()');assert.ok($('recent').querySelector('.transaction-number'));
   w.eval("openMember(members.find(m=>m.email==='invoice@example.invalid'))");assert.equal($('memberInvoice').checked,true);assert.equal($('memberInvoiceEdit').checked,true);assert.equal($('memberFinance').checked,false);await w.eval('saveMember()');
+  assert.equal(record.number,701);assert.equal(record.settlement,null);
   w.openInvoicesForReception(record);await w.loadInvoices();assert.equal($('invoiceArea').hidden,false);assert.ok($('biSource').textContent.includes(record.customerName));await $('biNew').onclick();assert.equal(bf.elements.customerName.value,record.customerName);
   bf.elements.number.value='۸۵';bf.elements.invoiceDate.value='۱۴۰۵/۰۸/۱۷';
   $('biLines').querySelector('[data-line="unitPrice"]').value='1000';$('biAddGoods').click();const goods=[...$('biLines').querySelectorAll('.bi-line')][1];assert.equal(goods.querySelector('[data-line="type"]'),null);const stockItem=(await call('/inventory',null,token)).data.items.find(i=>i.sku==='TEST');goods.querySelector('[data-line="itemId"]').value=stockItem.id;goods.querySelector('[data-line="quantity"]').value='2';goods.querySelector('[data-line="unitPrice"]').value='200';bf.elements.draftPaid.value='500';
   await bf.onsubmit({preventDefault(){},target:bf});assert.equal($('biFormError').textContent,'');assert.equal((await call('/inventory',null,token)).data.items.find(i=>i.id===stockItem.id).quantity,4);
   assert.ok($('biDetailTitle').textContent.includes('۸۵'));
   assert.ok($('biDetail').textContent.includes('۱۴۰۵/۰۸/۱۷'));
-  await $('biIssue').onclick();assert.equal($('biDetailError').textContent,'');assert.equal((await call('/inventory',null,token)).data.items.find(i=>i.id===stockItem.id).quantity,2);
+  await $('biIssue').onclick();assert.equal($('biDetailError').textContent,'');const dueReception=(await call('/reception/'+record.id,null,token)).data;assert.equal(dueReception.settlement.status,'due');assert.equal(dueReception.settlement.remaining,'900');assert.equal((await call('/inventory',null,token)).data.items.find(i=>i.id===stockItem.id).quantity,2);
   await $('biEdit').onclick();[...$('biLines').querySelectorAll('.bi-line')][1].querySelector('[data-line="quantity"]').value='1';bf.elements.reason.value='One item returned';await bf.onsubmit({preventDefault(){},target:bf});assert.equal($('biFormError').textContent,'');assert.equal((await call('/inventory',null,token)).data.items.find(i=>i.id===stockItem.id).quantity,3);
   $('biPayment').click();assert.equal(bf.elements.amount.value,'700');await bf.onsubmit({preventDefault(){},target:bf});assert.equal($('biFormError').textContent,'');assert.equal($('biPayment'),null);
+  const settledReception=(await call('/reception/'+record.id,null,token)).data;
+  assert.equal(settledReception.settlement.status,'settled');assert.equal(settledReception.settlement.remaining,'0');
+  assert.equal(settledReception.settlement.invoices[0].number,85);
+  $('receptionModule').click();await w.loadReception();await $('rcList').querySelector('[data-rc-detail]').onclick();
+  assert.ok($('rcDetail').textContent.includes('تسویه‌شده'));assert.ok($('rcDetail').textContent.includes('۸۵'));
   const linked=(await query('SELECT transaction_id FROM invoice_payments LIMIT 1')).rows[0].transaction_id;
   assert.equal((await call('/transactions/'+linked,{kind:'income',amount:500,desc:'bypass',date:new Date().toISOString()},token,'PUT')).status,409);assert.equal((await call('/transactions/'+linked,null,token,'DELETE')).status,409);
   assert.equal((await call('/members/'+invoiceMember.data.id,{...invoiceClerk,invoiceEdit:false},token,'PUT')).status,200);
   $('logout').onclick();$('loginEmail').value=invoiceClerk.email;$('loginPassword').value=invoiceClerk.password;await $('loginBtn').onclick();assert.equal($('biNew').hidden,true);await $('biList').querySelector('[data-bi-open]').onclick();assert.equal($('biEdit'),null);
   const viewerToken=(await call('/auth/login',{email:invoiceClerk.email,password:invoiceClerk.password})).data.token;assert.equal((await call('/invoices',{requestId:w.crypto.randomUUID()},viewerToken)).status,403);
   $('logout').onclick();assert.equal($('biList').textContent,'');assert.equal($('biDetail').textContent,'');
+  // Migrate a pre-numbering transaction table and verify later startups retain its numbers.
+  const oldTransactions=(await query('SELECT id FROM transactions ORDER BY id')).rows;
+  await query('ALTER TABLE transactions DROP COLUMN number');await vm.runInContext('init()',context);
+  const numbered=(await query('SELECT id,number::text AS number FROM transactions ORDER BY id')).rows;
+  assert.deepEqual(numbered.map(t=>t.id),oldTransactions.map(t=>t.id));assert.equal(new Set(numbered.map(t=>t.number)).size,numbered.length);
+  await vm.runInContext('init()',context);assert.deepEqual((await query('SELECT id,number::text AS number FROM transactions ORDER BY id')).rows,numbered);
   assert.deepEqual(errors,[]);
  }finally{dom?.window.close();if(server)await new Promise(r=>server.close(r));await db.close()}
 });
+

@@ -28,3 +28,11 @@
  body.print-reception .rc-signature-action{display:none!important}
  body.print-reception .rc-signature-image{max-width:180px}
 }
+
+
+.rc-settlement{margin:14px 0;padding:13px 15px;border:1px solid #364250;border-radius:10px;font-size:.82rem;line-height:1.9}
+.rc-settlement p{font-size:.77rem;line-height:1.9;margin:8px 0 0}
+.rc-settled{background:#15392d;color:#9be0bc;border-color:#2c654e}
+.rc-due{background:#392e17;color:#f1d089;border-color:#69532b}
+.rc-unbilled{color:#aab4c1}
+@media print{body.print-reception .rc-settlement{color:#111;background:#fff;border-color:#999}}

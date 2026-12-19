@@ -5,6 +5,12 @@ const uuid=v=>typeof v==='string'&&/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[8
 const fail=(status,message)=>Object.assign(new Error(message),{status});
 const digits=v=>String(v??'').replace(/[۰-۹]/g,d=>'۰۱۲۳۴۵۶۷۸۹'.indexOf(d)).replace(/[٠-٩]/g,d=>'٠١٢٣٤٥٦٧٨٩'.indexOf(d));
 const clean=(v,max)=>String(v??'').trim().slice(0,max);
+function optionalReceptionNumber(value){
+ if(value===undefined||String(value).trim()==='')return undefined;
+ const input=digits(value).trim();
+ if(!/^\d{1,12}$/.test(input)||Number(input)<1)throw fail(400,'شماره پذیرش باید عدد صحیح و مثبت باشد');
+ return Number(input);
+}
 function fields(b){
  const customerName=clean(b.customerName,120),phone=digits(clean(b.phone,30)).replace(/[\s()-]/g,''),model=clean(b.model,120),plate=digits(clean(b.plate,30)),services=clean(b.services,3000);
  const mileage=b.mileage===''||b.mileage==null?null:Number(digits(b.mileage));
@@ -17,7 +23,8 @@ function fields(b){
   if(Number.isNaN(accepted.getTime())||accepted.getUTCFullYear()<2000||accepted.getUTCFullYear()>2200)throw fail(400,'تاریخ پذیرش معتبر نیست');
   acceptedAt=accepted.toISOString();
  }
- return {customerName,phone,model,plate,color:clean(b.color,60),mileage,services,condition:clean(b.condition,3000),dueAt,...(acceptedAt?{acceptedAt}:{})};
+ const number=optionalReceptionNumber(b.number);
+ return {...(number===undefined?{}:{number}),customerName,phone,model,plate,color:clean(b.color,60),mileage,services,condition:clean(b.condition,3000),dueAt,...(acceptedAt?{acceptedAt}:{})};
 }
 const columns=`id,number,customer_name AS "customerName",phone,model,plate,color,mileage,services,condition,due_at AS "dueAt",status,version,actor_name AS "actorName",created_at AS "createdAt",updated_at AS "updatedAt",delivered_at AS "deliveredAt",COALESCE(accepted_at,created_at) AS "acceptedAt",deleted_at AS "deletedAt"`;
 
@@ -63,45 +70,78 @@ async function initReception(q){
  CREATE INDEX IF NOT EXISTS reception_photos_record ON reception_photos(reception_id);
  CREATE UNIQUE INDEX IF NOT EXISTS reception_photos_content ON reception_photos(reception_id,sha256);`);
 }
-function installReception(app,{q,pool,auth}){
+function installReception(app,{q,pool,auth,loadBalances=async()=>new Map()}){
  const router=require('express').Router();router.use(auth);
  router.use((req,res,next)=>req.user.role==='owner'||req.user.reception_access?next():res.status(403).json({error:'به بخش پذیرش خودرو دسترسی ندارید'}));
  const write=(req,res,next)=>req.user.role==='owner'||req.user.reception_edit?next():res.status(403).json({error:'اجازه ثبت و ویرایش پذیرش ندارید'});
- const wrap=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');await fn(req,res)}catch(e){if(!e.status)console.error('Reception request failed',e.code||e.message);res.status(e.status||500).json({error:e.status?e.message:'اطلاعات پذیرش ذخیره نشد؛ دوباره تلاش کنید'})}};
+ const wrap=fn=>async(req,res)=>{try{res.set('Cache-Control','private, no-store');await fn(req,res)}catch(e){if(!e.status)console.error('Reception request failed',e.code||e.message);res.status(e.status||(e.code==='23505'?409:500)).json({error:e.status?e.message:e.code==='23505'?'شماره پذیرش تکراری است':'اطلاعات پذیرش ذخیره نشد؛ دوباره تلاش کنید'})}};
  async function tx(fn){const c=await pool.connect();try{await c.query('BEGIN');const result=await fn(c);await c.query('COMMIT');return result}catch(e){await c.query('ROLLBACK').catch(()=>{});throw e}finally{c.release()}}
  async function record(c,id,lock=false,includeDeleted=false,includeSignature=false){if(!uuid(id))throw fail(400,'شماره پذیرش معتبر نیست');const r=await c.query(`SELECT ${columns}${includeSignature?",(SELECT jsonb_build_object('strokes',strokes,'signedAt',signed_at) FROM reception_signatures WHERE reception_id=reception_records.id AND invalidated_at IS NULL) AS signature":''} FROM reception_records WHERE id=$1${includeDeleted?'':' AND deleted_at IS NULL'}${lock?' FOR UPDATE':''}`,[id]);if(!r.rowCount)throw fail(404,'پذیرش پیدا نشد');return r.rows[0]}
- async function event(c,req,id,action,from=null,to=null){await c.query('INSERT INTO reception_events(id,reception_id,actor_name,action,from_status,to_status) VALUES($1,$2,$3,$4,$5,$6)',[crypto.randomUUID(),id,req.user.name,action,from,to]);await c.query('INSERT INTO audit_log(id,action,target,data,actor_id) VALUES($1,$2,$3,$4,$5)',[crypto.randomUUID(),'reception_'+action,id,JSON.stringify({from,to}),req.user.sub])}
+ async function event(c,req,id,action,from=null,to=null,details={}){await c.query('INSERT INTO reception_events(id,reception_id,actor_name,action,from_status,to_status) VALUES($1,$2,$3,$4,$5,$6)',[crypto.randomUUID(),id,req.user.name,action,from,to]);await c.query('INSERT INTO audit_log(id,action,target,data,actor_id) VALUES($1,$2,$3,$4,$5)',[crypto.randomUUID(),'reception_'+action,id,JSON.stringify({from,to,...details}),req.user.sub])}
  router.get('/',wrap(async(req,res)=>{
   const page=Number(req.query.page||0),status=String(req.query.status||''),search=clean(digits(req.query.q),120).replace(/[يى]/g,'ی').replace(/ك/g,'ک');
   if(!Number.isSafeInteger(page)||page<0||page>100000||status&&status!=='deleted'&&!statuses.includes(status))throw fail(400,'فیلتر پذیرش معتبر نیست');
   const where=`(($1='deleted' AND deleted_at IS NOT NULL) OR (deleted_at IS NULL AND ($1='' OR status=$1))) AND ($2='' OR strpos(translate(lower(replace(replace(replace(customer_name||' '||phone||' '||model||' '||plate||' '||number::text,'ي','ی'),'ى','ی'),'ك','ک')),'۰۱۲۳۴۵۶۷۸۹٠١٢٣٤٥٦٧٨٩','01234567890123456789'),lower($2))>0)`;
   const [rows,total,counts]=await Promise.all([q(`SELECT ${columns},(SELECT COUNT(*)::int FROM reception_photos p WHERE p.reception_id=reception_records.id) AS "photoCount" FROM reception_records WHERE ${where} ORDER BY number DESC LIMIT 30 OFFSET $3`,[status,search,page*30]),q(`SELECT COUNT(*)::int AS count FROM reception_records WHERE ${where}`,[status,search]),q('SELECT status,COUNT(*)::int AS count FROM reception_records WHERE deleted_at IS NULL GROUP BY status')]);
-  res.json({items:rows.rows.map(r=>({...r,number:Number(r.number)})),total:total.rows[0].count,page,counts:Object.fromEntries(counts.rows.map(x=>[x.status,x.count]))});
+  const balances=await loadBalances(rows.rows.map(row=>row.id));
+  res.json({items:rows.rows.map(r=>({...r,number:Number(r.number),settlement:balances.get(r.id)||null})),total:total.rows[0].count,page,counts:Object.fromEntries(counts.rows.map(x=>[x.status,x.count]))});
  }));
  router.get('/:id',wrap(async(req,res)=>{
   const r=await record({query:q},req.params.id,false,true,true);
   const [photos,events]=await Promise.all([q('SELECT id,mime FROM reception_photos WHERE reception_id=$1 ORDER BY created_at,id',[r.id]),q('SELECT actor_name AS "actorName",action,from_status AS "fromStatus",to_status AS "toStatus",created_at AS "createdAt" FROM reception_events WHERE reception_id=$1 ORDER BY created_at,id',[r.id])]);
-  res.json({...r,number:Number(r.number),photos:photos.rows,events:events.rows});
+  const balances=await loadBalances([r.id]);
+  res.json({...r,number:Number(r.number),photos:photos.rows,events:events.rows,settlement:balances.get(r.id)||null});
  }));
  router.post('/',write,wrap(async(req,res)=>{
-  const f=fields(req.body),id=req.body.id;if(!uuid(id))throw fail(400,'فرم پذیرش را دوباره باز کنید');
+  const f=fields(req.body),id=req.body.id;
+  if(!uuid(id))throw fail(400,'فرم پذیرش را دوباره باز کنید');
   const hash=crypto.createHash('sha256').update(JSON.stringify(f)).digest('hex');
   const result=await tx(async c=>{
    await c.query('SELECT pg_advisory_xact_lock(hashtext($1))',[id]);
    const old=await c.query('SELECT id,number,created_by,create_hash FROM reception_records WHERE id=$1',[id]);
-   if(old.rowCount){if(old.rows[0].created_by!==req.user.sub||old.rows[0].create_hash!==hash)throw fail(409,'این فرم قبلاً ثبت شده؛ فهرست پذیرش را بروزرسانی کنید');return {id,number:Number(old.rows[0].number),replayed:true}}
-   const r=await c.query(`INSERT INTO reception_records(id,customer_name,phone,model,plate,color,mileage,services,condition,due_at,created_by,actor_name,create_hash,accepted_at) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14) RETURNING number`,[id,f.customerName,f.phone,f.model,f.plate,f.color,f.mileage,f.services,f.condition,f.dueAt,req.user.sub,req.user.name,hash,f.acceptedAt||null]);
-   await event(c,req,id,'created',null,'received');return {id,number:Number(r.rows[0].number)};
-  });res.status(result.replayed?200:201).json(result);
+   if(old.rowCount){
+    const previous=old.rows[0];
+    if(previous.created_by!==req.user.sub||previous.create_hash!==hash)throw fail(409,'این فرم قبلاً ثبت شده؛ فهرست پذیرش را بروزرسانی کنید');
+    return {id,number:Number(previous.number),replayed:true};
+   }
+   await c.query('SELECT pg_advisory_xact_lock(81407262)');
+   let number=f.number;
+   if(number===undefined){
+    const next=await c.query("SELECT GREATEST(nextval('reception_records_number_seq'),COALESCE(MAX(number),0)+1) AS number FROM reception_records");
+    number=Number(next.rows[0].number);
+   }
+   const duplicate=await c.query('SELECT 1 FROM reception_records WHERE number=$1',[number]);
+   if(duplicate.rowCount)throw fail(409,'شماره پذیرش تکراری است');
+   await c.query(`
+    INSERT INTO reception_records(id,number,customer_name,phone,model,plate,color,mileage,services,condition,due_at,created_by,actor_name,create_hash,accepted_at)
+    VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)
+   `,[id,number,f.customerName,f.phone,f.model,f.plate,f.color,f.mileage,f.services,f.condition,f.dueAt,req.user.sub,req.user.name,hash,f.acceptedAt||null]);
+   await event(c,req,id,'created',null,'received',{number});
+   return {id,number};
+  });
+  res.status(result.replayed?200:201).json(result);
  }));
  router.put('/:id',write,wrap(async(req,res)=>{
   const f=fields(req.body);
-  res.json(await tx(async c=>{const old=await record(c,req.params.id,true);if(req.body.version!==old.version)throw fail(409,'این پذیرش تغییر کرده؛ آن را دوباره باز کنید');
-   await c.query('UPDATE reception_records SET customer_name=$1,phone=$2,model=$3,plate=$4,color=$5,mileage=$6,services=$7,condition=$8,due_at=$9,accepted_at=COALESCE($10,accepted_at),version=version+1,updated_at=NOW() WHERE id=$11',[f.customerName,f.phone,f.model,f.plate,f.color,f.mileage,f.services,f.condition,f.dueAt,f.acceptedAt||null,old.id]);
+  const result=await tx(async c=>{
+   const old=await record(c,req.params.id,true);
+   if(req.body.version!==old.version)throw fail(409,'این پذیرش تغییر کرده؛ آن را دوباره باز کنید');
+   const number=f.number??Number(old.number);
+   if(number!==Number(old.number)){
+    await c.query('SELECT pg_advisory_xact_lock(81407262)');
+    const duplicate=await c.query('SELECT 1 FROM reception_records WHERE number=$1 AND id<>$2',[number,old.id]);
+    if(duplicate.rowCount)throw fail(409,'شماره پذیرش تکراری است');
+   }
+   await c.query(`
+    UPDATE reception_records SET customer_name=$1,phone=$2,model=$3,plate=$4,color=$5,mileage=$6,services=$7,
+    condition=$8,due_at=$9,accepted_at=COALESCE($10,accepted_at),number=$11,version=version+1,updated_at=NOW() WHERE id=$12
+   `,[f.customerName,f.phone,f.model,f.plate,f.color,f.mileage,f.services,f.condition,f.dueAt,f.acceptedAt||null,number,old.id]);
    const invalidated=await c.query('UPDATE reception_signatures SET invalidated_at=NOW() WHERE reception_id=$1 AND invalidated_at IS NULL',[old.id]);
    if(invalidated.rowCount)await event(c,req,old.id,'signature_invalidated');
-   await event(c,req,old.id,'edited');return {id:old.id,version:old.version+1};
-  }));
+   await event(c,req,old.id,'edited',null,null,{beforeNumber:Number(old.number),afterNumber:number});
+   return {id:old.id,number,version:old.version+1};
+  });
+  res.json(result);
  }));
  router.delete('/:id',write,wrap(async(req,res)=>{
   res.json(await tx(async c=>{
@@ -175,3 +215,4 @@ function installReception(app,{q,pool,auth}){
  app.use('/api/reception',router);
 }
 module.exports={initReception,installReception};
+

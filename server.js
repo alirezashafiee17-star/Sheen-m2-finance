@@ -11,7 +11,7 @@ const {generateRegistrationOptions,verifyRegistrationResponse,generateAuthentica
 
 const {initInventory,installInventory}=require("./inventory-server");
 const {initReception,installReception}=require("./reception-server");
-const {initInvoices,installInvoices}=require("./invoice-server");
+const {initInvoices,installInvoices,loadReceptionBalances}=require("./invoice-server");
 const app=express();
 app.set("trust proxy",1);
 app.use(helmet({contentSecurityPolicy:false}));
@@ -36,7 +36,7 @@ const passkeyChallenges=new Map();
 const RP_ID=process.env.PASSKEY_RP_ID||"www.sheenfinance.ir";
 const ORIGIN=process.env.PASSKEY_ORIGIN||"https://www.sheenfinance.ir";
 const passkeyUserID=id=>new Uint8Array(Buffer.from(id.replace(/-/g,""),"hex"));
-const cleanEmail=v=>String(v||"").trim().toLowerCase();
+const cleanEmail=v=>String(v||"").replace(/[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g,"").trim().toLowerCase();
 const DEFAULT_RECENT_LIMIT=10;
 function validRecentLimit(value){
  return Number.isInteger(value)&&value>=0&&value<=2147483647;
@@ -74,6 +74,8 @@ async function init(){
   counter BIGINT NOT NULL DEFAULT 0, transports TEXT[] NOT NULL DEFAULT '{}', created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
  );`);
  await q("ALTER TABLE users ADD COLUMN IF NOT EXISTS finance_access BOOLEAN NOT NULL DEFAULT TRUE");
+ await q("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS number BIGSERIAL");
+ await q("CREATE UNIQUE INDEX IF NOT EXISTS transactions_number_unique ON transactions(number)");
  await q("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS deleted_at TIMESTAMPTZ");
  await q("ALTER TABLE transactions ADD COLUMN IF NOT EXISTS deleted_by_name TEXT");
  await q("ALTER TABLE transaction_edits ADD COLUMN IF NOT EXISTS action TEXT NOT NULL DEFAULT 'edit'");
@@ -273,7 +275,7 @@ app.post("/api/auth/passkey/register/options",auth,async(req,res)=>{
  const u=await q("SELECT id,name,email FROM users WHERE id=$1 AND active=true",[req.user.sub]);
  if(!u.rowCount)return res.status(401).json({error:"حساب غیرفعال است"});
  const existing=await q("SELECT id,transports FROM passkeys WHERE user_id=$1",[req.user.sub]);
- const options=await generateRegistrationOptions({rpName:"Sheen Finance",rpID:RP_ID,userID:passkeyUserID(u.rows[0].id),userName:u.rows[0].email,userDisplayName:u.rows[0].name,attestationType:"none",authenticatorSelection:{residentKey:"preferred",userVerification:"required"},excludeCredentials:existing.rows.map(x=>({id:x.id,transports:x.transports}))});
+ const options=await generateRegistrationOptions({rpName:"امضا",rpID:RP_ID,userID:passkeyUserID(u.rows[0].id),userName:u.rows[0].email,userDisplayName:u.rows[0].name,attestationType:"none",authenticatorSelection:{residentKey:"preferred",userVerification:"required"},excludeCredentials:existing.rows.map(x=>({id:x.id,transports:x.transports}))});
  passkeyChallenges.set("reg:"+req.user.sub,{challenge:options.challenge,expires:Date.now()+300000});res.json(options);
 });
 app.post("/api/auth/passkey/register",auth,async(req,res)=>{
@@ -298,13 +300,13 @@ app.post("/api/auth/passkey/login",async(req,res)=>{
 app.get("/api/me",auth,async(req,res)=>{const r=await q("SELECT * FROM users WHERE id=$1 AND active=true",[req.user.sub]);if(!r.rowCount)return res.status(401).json({error:"حساب غیرفعال است"});res.json(publicUser(r.rows[0]))});
 app.use(["/api/transaction-edits","/api/periods","/api/import"],auth,finance);
 app.get("/api/transactions/recent",auth,financeCreate,async(req,res)=>{
- const r=await q(`SELECT id,kind,amount::text,description AS desc,withdrawal_by AS "withdrawalBy",happened_at AS date,period,actor_name AS "actorName"
+ const r=await q(`SELECT id,number::text AS number,kind,amount::text,description AS desc,withdrawal_by AS "withdrawalBy",happened_at AS date,period,actor_name AS "actorName"
  FROM transactions WHERE actor_id=$1 AND deleted_at IS NULL ORDER BY created_at DESC,id DESC LIMIT $2`,[req.user.sub,req.user.finance_recent_limit]);
  res.json(r.rows.map(x=>({...x,amount:Number(x.amount)})));
 });
 app.get("/api/transactions",auth,finance,async(req,res)=>{
  await closePastPeriods();
- const r=await q("SELECT id,kind,amount::text,description AS desc,withdrawal_by AS \"withdrawalBy\",happened_at AS date,period,actor_name AS \"actorName\",actor_email AS \"actorEmail\",deleted_at AS \"deletedAt\",deleted_by_name AS \"deletedByName\" FROM transactions ORDER BY happened_at DESC");
+ const r=await q("SELECT id,number::text AS number,kind,amount::text,description AS desc,withdrawal_by AS \"withdrawalBy\",happened_at AS date,period,actor_name AS \"actorName\",actor_email AS \"actorEmail\",deleted_at AS \"deletedAt\",deleted_by_name AS \"deletedByName\" FROM transactions ORDER BY happened_at DESC,created_at DESC,id DESC");
  res.json(r.rows.map(x=>({...x,amount:Number(x.amount)})));
 });
 app.get("/api/transaction-edits",auth,async(req,res)=>{
@@ -397,8 +399,14 @@ app.delete("/api/transactions/:id",auth,financeWrite,async(req,res)=>{
  }catch(e){await client.query("ROLLBACK").catch(()=>{});console.error("Transaction delete failed",e.code||e.message);res.status(500).json({error:"حذف ذخیره نشد"})}finally{client.release()}
 });
 app.get("/api/periods",auth,async(req,res)=>{await closePastPeriods();const r=await q("SELECT period,closed FROM periods");res.json(Object.fromEntries(r.rows.map(x=>[x.period,x])))});
+const memberRequest=handler=>async(req,res)=>{
+ try{await handler(req,res)}catch(error){
+  console.error("Member request failed",error.code||"MEMBER_WRITE_FAILED");
+  res.status(error.code==="23505"?409:500).json({error:error.code==="23505"?"این ایمیل قبلاً ثبت شده است":"ذخیرهٔ عضو انجام نشد؛ دوباره تلاش کنید"});
+ }
+};
 app.get("/api/members",auth,allow("owner"),async(req,res)=>{const r=await q("SELECT id,name,email,role,display_title AS \"displayTitle\",active,finance_entry_only AS \"financeEntryOnly\",finance_recent_limit AS \"financeRecentLimit\",finance_access AS \"financeAccess\",finance_edit AS \"financeEdit\",showroom_access AS \"showroomAccess\",showroom_edit AS \"showroomEdit\",scout_access AS \"scoutAccess\",inventory_access AS \"inventoryAccess\",inventory_edit AS \"inventoryEdit\",inventory_prices AS \"inventoryPrices\",inventory_scope AS \"inventoryScope\",inventory_manage AS \"inventoryManage\",reception_access AS \"receptionAccess\",reception_edit AS \"receptionEdit\",invoice_access AS \"invoiceAccess\",invoice_edit AS \"invoiceEdit\" FROM users WHERE role<>'owner' AND active=true ORDER BY created_at");res.json(r.rows)});
-app.post("/api/members",auth,allow("owner"),async(req,res)=>{
+app.post("/api/members",auth,allow("owner"),memberRequest(async(req,res)=>{
  const name=String(req.body.name||"").trim(),email=cleanEmail(req.body.email),role=req.body.role,password=String(req.body.password||"");
  const financeRecentLimit=req.body.financeRecentLimit===undefined?DEFAULT_RECENT_LIMIT:req.body.financeRecentLimit;
  if(!validRecentLimit(financeRecentLimit))return res.status(400).json({error:"تعداد تراکنش‌های اخیر باید عدد صحیح و نامنفی باشد"});
@@ -411,8 +419,8 @@ app.post("/api/members",auth,allow("owner"),async(req,res)=>{
  const hash=await bcrypt.hash(password,12),id=crypto.randomUUID();
  try{await q("INSERT INTO users(id,name,email,password_hash,role,display_title,finance_access,finance_edit,showroom_access,showroom_edit,scout_access,finance_entry_only,inventory_access,inventory_edit,inventory_prices,inventory_scope,inventory_manage,reception_access,reception_edit,invoice_access,invoice_edit,finance_recent_limit) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22)",[id,name,email,hash,role,displayTitle,financeAccess,financeEdit,showroomAccess,showroomEdit,scoutAccess,financeEntryOnly,inventoryAccess,inventoryEdit,inventoryPrices,inventoryScope,inventoryManage,receptionAccess,receptionEdit,invoiceAccess,invoiceEdit,financeRecentLimit])}catch(e){if(e.code==="23505")return res.status(409).json({error:"این ایمیل قبلاً ثبت شده"});throw e}
  await audit(req.user,"add_member",email,{name,role,displayTitle,financeAccess,financeEdit,showroomAccess,showroomEdit,scoutAccess,financeEntryOnly,inventoryAccess,inventoryEdit,inventoryPrices,inventoryScope,inventoryManage,receptionAccess,receptionEdit,invoiceAccess,invoiceEdit,financeRecentLimit});res.status(201).json({id});
-});
-app.put("/api/members/:id",auth,allow("owner"),async(req,res)=>{
+}));
+app.put("/api/members/:id",auth,allow("owner"),memberRequest(async(req,res)=>{
  const name=String(req.body.name||"").trim(),role=req.body.role,password=String(req.body.password||"");
  const financeRecentLimit=req.body.financeRecentLimit;
  if(financeRecentLimit!==undefined&&!validRecentLimit(financeRecentLimit))return res.status(400).json({error:"تعداد تراکنش‌های اخیر باید عدد صحیح و نامنفی باشد"});
@@ -426,7 +434,7 @@ app.put("/api/members/:id",auth,allow("owner"),async(req,res)=>{
  const r=await q("UPDATE users SET name=$1,role=$2,display_title=$3,finance_access=$4,finance_edit=$5,showroom_access=$6,showroom_edit=$7,scout_access=$8,finance_entry_only=$9,password_hash=COALESCE($10,password_hash),inventory_access=$11,inventory_edit=$12,inventory_prices=$13,inventory_scope=$14,inventory_manage=$15,reception_access=$16,reception_edit=$17,invoice_access=$18,invoice_edit=$19,finance_recent_limit=COALESCE($20,finance_recent_limit),updated_at=NOW() WHERE id=$21 AND role<>'owner' RETURNING id",[name,role,displayTitle,financeAccess,financeEdit,showroomAccess,showroomEdit,scoutAccess,financeEntryOnly,password?await bcrypt.hash(password,12):null,inventoryAccess,inventoryEdit,inventoryPrices,inventoryScope,inventoryManage,receptionAccess,receptionEdit,invoiceAccess,invoiceEdit,financeRecentLimit??null,req.params.id]);
  if(!r.rowCount)return res.status(404).json({error:"عضو پیدا نشد"});
  await audit(req.user,"update_member",req.params.id,{name,role,displayTitle,financeAccess,financeEdit,showroomAccess,showroomEdit,scoutAccess,financeEntryOnly,inventoryAccess,inventoryEdit,inventoryPrices,inventoryScope,inventoryManage,receptionAccess,receptionEdit,invoiceAccess,invoiceEdit,financeRecentLimit});res.json({ok:true});
-});
+}));
 app.delete("/api/members/:id",auth,allow("owner"),async(req,res)=>{await q("UPDATE users SET active=false,updated_at=NOW() WHERE id=$1 AND role<>'owner'",[req.params.id]);await audit(req.user,"disable_member",req.params.id);res.json({ok:true})});
 app.post("/api/import",auth,allow("owner"),async(req,res)=>{
  const items=Array.isArray(req.body)?req.body.slice(0,5000):[];let count=0;
@@ -680,18 +688,19 @@ app.put("/api/showroom/deals/:id",showroomWrite,async(req,res)=>{
  await audit(req.user,"showroom_deal_update",req.params.id,{before:old.rows[0],after:{carId,sale,acquisition,expense,commission,notes}});res.json({ok:true});
 });
 installInventory(app,{q,pool,auth,periodOf,currentPeriod});
-installReception(app,{q,pool,auth});
+installReception(app,{q,pool,auth,loadBalances:ids=>loadReceptionBalances(q,ids)});
 installInvoices(app,{q,pool,auth,periodOf,currentPeriod});
 // Serve only browser assets. Never expose server source, archives or local files.
 for(const asset of ["index.html","agency.html","app.js","showroom.js","scout.js","inventory.js","inventory.css","reception.js","reception.css","invoice.js","invoice.css"]){
  app.get("/"+asset,(req,res)=>res.sendFile(path.join(__dirname,asset)));
 }
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"index.html")));
-app.listen(PORT,"0.0.0.0",()=>console.log("Sheen Finance ready on",PORT));
+app.listen(PORT,"0.0.0.0",()=>console.log("Emza ready on",PORT));
 async function connectDatabase(){
  try{await init();dbReady=true;dbErrorCode="";console.log("Database ready")}
  catch(e){dbReady=false;dbErrorCode=e.code||"DB_UNAVAILABLE";console.error("Database unavailable",dbErrorCode);setTimeout(connectDatabase,10000)}
 }
 connectDatabase();
+
 
 

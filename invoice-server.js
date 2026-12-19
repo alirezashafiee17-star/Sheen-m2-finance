@@ -119,4 +119,23 @@ function installInvoices(app,{q,pool,auth,periodOf,currentPeriod}){
  router.post('/:id/payments',write,wrap(async(req,res)=>{res.status(201).json(await atomic(req,async c=>{const r=await invoice(c,req.params.id);version(req,r);const amount=money(req.body.amount);if(r.status!=='issued'||amount===null||amount<=0||amount>Number(r.total)-Number(r.paid))throw fail(400,'مبلغ دریافت باید مثبت و حداکثر مانده فاکتور نهایی باشد');const p=await payment(c,req,r,amount);await c.query('UPDATE invoices SET paid=paid+$1,version=version+1,updated_at=NOW() WHERE id=$2',[amount,r.id]);await event(c,req,r.id,'payment',null,{amount,paid:Number(r.paid)+amount});return {id:r.id,version:r.version+1,paymentId:p.id}}))}));
  app.use('/api/invoices',router);
 }
-module.exports={initInvoices,installInvoices};
+async function loadReceptionBalances(query,receptionIds){
+ if(!receptionIds.length)return new Map();
+ const result=await query(`
+  SELECT reception_id,
+   COUNT(*) FILTER(WHERE status='issued')::int AS issued_count,
+   COUNT(*) FILTER(WHERE status='draft')::int AS draft_count,
+   COALESCE(SUM(total) FILTER(WHERE status='issued'),0)::text AS total,
+   COALESCE(SUM(paid) FILTER(WHERE status='issued'),0)::text AS paid,
+   COALESCE(SUM(total-paid) FILTER(WHERE status='issued'),0)::text AS remaining,
+   jsonb_agg(jsonb_build_object('id',id,'number',number,'status',status) ORDER BY number) AS invoices
+  FROM invoices WHERE reception_id=ANY($1::uuid[]) GROUP BY reception_id
+ `,[receptionIds]);
+ return new Map(result.rows.map(row=>[row.reception_id,{
+  status:row.issued_count?(BigInt(row.remaining)>0n?'due':'settled'):'draft',
+  total:row.total,paid:row.paid,remaining:row.remaining,
+  invoiceCount:row.issued_count,draftCount:row.draft_count,invoices:row.invoices
+ }]));
+}
+module.exports={initInvoices,installInvoices,loadReceptionBalances};
+

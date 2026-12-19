@@ -63,3 +63,16 @@ test('authenticated photos validate file data, deduplicate retries and enforce t
  await ok('/'+recordId+'/status',{status:'delivered',version:7},'editor','PATCH');
  assert.equal((await request('/'+recordId+'/photos',photo,'editor')).status,409);
 });
+
+
+test('manual reception numbers reject duplicates and remain editable without changing identity',async()=>{
+ const first=await ok('',{...sample,id:id(),number:'۹۰۰'});assert.equal(first.number,900);
+ assert.equal((await request('',{...sample,id:id(),number:900})).status,409);
+ assert.equal((await request('',{...sample,id:id(),number:'bad'})).status,400);
+ const automatic=await ok('',{...sample,id:id()});assert.equal(automatic.number,901);
+ const original=await ok('/'+first.id);
+ assert.equal((await request('/'+first.id,{...sample,number:901,version:original.version},'owner','PUT')).status,409);
+ await ok('/'+first.id,{...sample,number:'۹۰۲',version:original.version},'owner','PUT');
+ const renamed=await ok('/'+first.id);assert.equal(renamed.id,first.id);assert.equal(renamed.number,902);
+ const next=await ok('',{...sample,id:id()});assert.equal(next.number,903);
+});

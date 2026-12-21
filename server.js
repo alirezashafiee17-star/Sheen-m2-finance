@@ -691,7 +691,7 @@ installInventory(app,{q,pool,auth,periodOf,currentPeriod});
 installReception(app,{q,pool,auth,loadBalances:ids=>loadReceptionBalances(q,ids)});
 installInvoices(app,{q,pool,auth,periodOf,currentPeriod});
 // Serve only browser assets. Never expose server source, archives or local files.
-for(const asset of ["index.html","agency.html","app.js","showroom.js","scout.js","inventory.js","inventory.css","reception.js","reception.css","invoice.js","invoice.css"]){
+for(const asset of ["index.html","agency.html","app.js","showroom.js","scout.js","inventory.js","inventory.css","reception.js","reception.css","invoice.js","invoice.css","invoice-math.js","emza-garage-logo.png"]){
  app.get("/"+asset,(req,res)=>res.sendFile(path.join(__dirname,asset)));
 }
 app.get("*",(req,res)=>res.sendFile(path.join(__dirname,"index.html")));

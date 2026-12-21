@@ -76,3 +76,12 @@ test('editable draft numbers remain unique and invoice dates stay separate from 
  assert.notEqual(issued.issuedAt,invoiceDate);
  assert.equal((await request('/'+first.id,{...issued,number:903,reason:'renumber'},'owner','PUT')).status,409);
 });
+
+test('exact decimal arithmetic and server-side totals reject forged amounts',async()=>{
+ const payload=draft({customerName:'آزمایش کسری',items:[{type:'service',title:'کسری',quantity:1.001,unitPrice:500,amount:0}],discount:1,draftPaid:100,total:1,subtotal:1});
+ const created=await ok('',payload),r=await ok('/'+created.id);assert.equal(r.items[0].amount,501);assert.equal(r.subtotal,501);assert.equal(r.total,500);
+ await ok('/'+r.id+'/issue',{version:r.version});const issued=await ok('/'+r.id);assert.equal(issued.paid,100);assert.equal(issued.remaining,400);
+ await ok('/'+r.id+'/payments',{version:issued.version,amount:400});assert.equal((await ok('/'+r.id)).remaining,0);
+ for(const q of [r.number,String(r.number).replace(/\d/g,d=>'۰۱۲۳۴۵۶۷۸۹'[d]),'آزمایش کسری','09121234567','۱۲ ب ۳۴۵','پژو'])assert.ok((await ok('?q='+encodeURIComponent(q))).items.some(i=>i.id===r.id),String(q));
+ for(const invalid of [true,false,'',[],{}])assert.equal((await request('',draft({items:[{type:'service',title:'invalid',quantity:1,unitPrice:invalid}]}))).status,400);
+});
